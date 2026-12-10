@@ -27,18 +27,20 @@ const escape = field => `'${str(field).replace(/'/g, "''")}'`;
  * @returns {PreparedStatement}
  */
 const get = (wm, template, DB) => {
-    let stmt = wm.get(template);
-    if (!stmt) wm.set(template, (stmt = DB.prepare(template.join('?'))));
-    return stmt;
+  let stmt = wm.get(template);
+  if (!stmt) wm.set(template, (stmt = DB.prepare(template.join('?'))));
+  return stmt;
 };
 
 /**
  * @param {TemplateStringsArray} template
  * @param {unknown[]} fields
+ * @returns {TemplateStringsArray}
  */
 const guard = (template, { length }) => {
   if (!(isArray(template) && isFrozen(template) && (template.length - 1) === length))
     throw new SyntaxError('Invalid template: ' + str(template));
+  return template;
 };
 
 const handler = {
@@ -75,9 +77,8 @@ export default DB => {
      * @returns {(this: unknown[], template: TemplateStringsArray, ...fields: unknown[]) => Promise<import('./types/index.js').D1FirstCurried | import('./types/index.js').D1RawRows | import('./types/index.js').D1RawRowsWithNames>}
      */
     const action = name => function (template, ...fields) {
-      guard(template, fields);
       // @ts-ignore
-      return get(wm, template, DB).bind(...fields)[name](...this);
+      return get(wm, guard(template, fields), DB).bind(...fields)[name](...this);
     };
 
     /**
@@ -108,10 +109,9 @@ export default DB => {
      * @param {TemplateStringsArray} template
      * @param {...unknown} fields
      */
-    const batch = (template, ...fields) => {
-      guard(template, fields);
-      return DB.batch(fields.map(batched, get(wm, template, DB)));
-    };
+    const batch = (template, ...fields) => DB.batch(
+      fields.map(batched, get(wm, guard(template, fields), DB))
+    );
 
     /**
      * @param {TemplateStringsArray} template
@@ -119,11 +119,10 @@ export default DB => {
      * @returns {ExecResult}
      */
     const exec = (template, ...fields) => {
-      guard(template, fields);
       // this might be a good or bad idea ... escaped backticks
       // might mislead though, so for now it's considered a bad idea
       // return DB.exec(str.raw(template, ...fields));
-      let sql = template[0];
+      let sql = guard(template, fields)[0];
       for (let i = 0; i < fields.length; i++)
         sql += str(fields[i]) + template[i + 1];
       return DB.exec(sql);
@@ -138,10 +137,7 @@ export default DB => {
      * @param {unknown[]} fields
      * @returns {Result}
      */
-    const run = (template, ...fields) => {
-      guard(template, fields);
-      return get(wm, template, DB).bind(...fields).run();
-    };
+    const run = (template, ...fields) => get(wm, guard(template, fields), DB).bind(...fields).run();
 
     db = { batch, escape, exec, first, map, raw, run };
     dbs.set(DB, db);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import D1Tags from '../index.js';
+import D1Tags, { escape, map } from '../index.js';
 import { createFakeD1 } from './fake-d1.js';
 
 /**
@@ -15,12 +15,9 @@ function fakeTemplateStrings(strings) {
   return /** @type {TemplateStringsArray} */ (/** @type {unknown} */ (cooked));
 }
 
-test('escape quotes single quotes like SQL string literals', async () => {
-  const { db, calls } = createFakeD1();
-  const tags = D1Tags(db);
-  assert.equal(tags.escape("a'b"), "'a''b'");
-  assert.equal(tags.escape(42), "'42'");
-  assert.equal(calls.prepareSql.length, 0);
+test('escape wraps values in single quotes and doubles embedded quotes', async () => {
+  assert.equal(escape("a'b"), "'a''b'");
+  assert.equal(escape(42), "'42'");
 });
 
 test('run uses template.join(?) and binds fields', async () => {
@@ -37,6 +34,7 @@ test('first tagged template calls prepare + bind + first()', async () => {
   const tags = D1Tags(db);
   await tags.first`SELECT 1 AS x`;
   assert.deepEqual(calls.prepareSql, ['SELECT 1 AS x']);
+  assert.deepEqual(calls.firsts, [{ sql: 'SELECT 1 AS x', bindArgs: [], extra: [] }]);
 });
 
 test('first curried forwards bound value into first(...extra)', async () => {
@@ -44,6 +42,9 @@ test('first curried forwards bound value into first(...extra)', async () => {
   const tags = D1Tags(db);
   await tags.first('name')`SELECT * FROM t WHERE id = ${1}`;
   assert.deepEqual(calls.prepareSql, ['SELECT * FROM t WHERE id = ?']);
+  assert.deepEqual(calls.firsts, [
+    { sql: 'SELECT * FROM t WHERE id = ?', bindArgs: [1], extra: ['name'] },
+  ]);
 });
 
 test('raw tagged template', async () => {
@@ -51,6 +52,7 @@ test('raw tagged template', async () => {
   const tags = D1Tags(db);
   await tags.raw`SELECT 1`;
   assert.deepEqual(calls.prepareSql, ['SELECT 1']);
+  assert.deepEqual(calls.raws, [{ sql: 'SELECT 1', bindArgs: [], extra: [] }]);
 });
 
 test('raw with columnNames option (curried)', async () => {
@@ -58,6 +60,9 @@ test('raw with columnNames option (curried)', async () => {
   const tags = D1Tags(db);
   await tags.raw({ columnNames: true })`SELECT 1 AS a`;
   assert.deepEqual(calls.prepareSql, ['SELECT 1 AS a']);
+  assert.deepEqual(calls.raws, [
+    { sql: 'SELECT 1 AS a', bindArgs: [], extra: [{ columnNames: true }] },
+  ]);
 });
 
 test('exec concatenates template parts with String(field)', async () => {
@@ -70,7 +75,7 @@ test('exec concatenates template parts with String(field)', async () => {
 test('batch maps each row with bind on one prepared statement', async () => {
   const { db, calls } = createFakeD1();
   const tags = D1Tags(db);
-  const customers = tags.map([
+  const customers = map([
     { id: 1, name: 'Alice', company: 'A' },
     { id: 2, name: 'Bob', company: 'B' },
     { id: 3, name: 'Carol', company: 'C' },
@@ -85,15 +90,65 @@ test('batch maps each row with bind on one prepared statement', async () => {
   ]);
 });
 
-test('batch throws SyntaxError when a row is not an array', async () => {
+test('batch emits one statement per row when rows outnumber columns', async () => {
+  const { db, calls } = createFakeD1();
+  const tags = D1Tags(db);
+  const customers = map([
+    { id: 1, name: 'Alice' },
+    { id: 2, name: 'Bob' },
+    { id: 3, name: 'Carol' },
+  ]);
+  await tags.batch`INSERT INTO Customers (CustomerId, ContactName) VALUES (${customers.id}, ${customers.name})`;
+  assert.deepEqual(calls.batchRuns[0].map(/** @param {{ bindArgs: unknown[] }} run */ (run) => run.bindArgs), [
+    [1, 'Alice'],
+    [2, 'Bob'],
+    [3, 'Carol'],
+  ]);
+});
+
+test('batch emits one statement per row when columns outnumber rows', async () => {
+  const { db, calls } = createFakeD1();
+  const tags = D1Tags(db);
+  const customers = map([
+    { id: 1, name: 'Alice', active: true },
+    { id: 2, name: 'Bob', active: false },
+  ]);
+  await tags.batch`INSERT INTO Customers (CustomerId, ContactName, Active) VALUES (${customers.id}, ${customers.name}, ${customers.active})`;
+  assert.deepEqual(calls.batchRuns[0].map(/** @param {{ bindArgs: unknown[] }} run */ (run) => run.bindArgs), [
+    [1, 'Alice', true],
+    [2, 'Bob', false],
+  ]);
+});
+
+test('batch rejects a non-array column', async () => {
   const { db } = createFakeD1();
   const tags = D1Tags(db);
   await assert.rejects(
     async () => {
-      await tags.batch`INSERT INTO t VALUES (?)${'bad'}`;
+      await tags.batch`INSERT INTO t VALUES (${'bad'})`;
     },
     (err) => err instanceof SyntaxError && /Invalid batch/.test(/** @type {Error} */ (err).message),
   );
+});
+
+test('batch rejects columns of different lengths', async () => {
+  const { db } = createFakeD1();
+  const tags = D1Tags(db);
+  await assert.rejects(
+    async () => {
+      await tags.batch`INSERT INTO t (a, b) VALUES (${[1, 2]}, ${[3]})`;
+    },
+    (err) => err instanceof SyntaxError && /Invalid batch/.test(/** @type {Error} */ (err).message),
+  );
+});
+
+test('batch emits no statements for empty columns', async () => {
+  const { db, calls } = createFakeD1();
+  const tags = D1Tags(db);
+  const results = await tags.batch`INSERT INTO t (a, b) VALUES (${[]}, ${[]})`;
+  assert.deepEqual(results, []);
+  assert.deepEqual(calls.prepareSql, []);
+  assert.equal(calls.batchRuns.length, 0);
 });
 
 test('guard rejects unfrozen template array', async () => {
@@ -140,4 +195,13 @@ test('different tagged-template sites produce different prepare calls', async ()
   await tags.run`SELECT ${1}`;
   await tags.run`SELECT ${2}`;
   assert.deepEqual(calls.prepareSql, ['SELECT ?', 'SELECT ?']);
+});
+
+test('map exposes every row property as a column, including length', () => {
+  const columns = map([
+    { length: 'a', id: 1 },
+    { length: 'b', id: 2 },
+  ]);
+  assert.deepEqual(columns.length, ['a', 'b']);
+  assert.deepEqual(columns.id, [1, 2]);
 });

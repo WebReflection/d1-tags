@@ -11,7 +11,7 @@ const str = String;
  * @param {unknown} field
  * @returns {string}
  */
-const escape = field => `'${str(field).replace(/'/g, "''")}'`;
+export const escape = field => `'${str(field).replace(/'/g, "''")}'`;
 
 /** @typedef {import('./types/index.js').DB} DB */
 /** @typedef {import('./types/index.js').PreparedStatement} PreparedStatement */
@@ -27,18 +27,20 @@ const escape = field => `'${str(field).replace(/'/g, "''")}'`;
  * @returns {PreparedStatement}
  */
 const get = (wm, template, DB) => {
-    let stmt = wm.get(template);
-    if (!stmt) wm.set(template, (stmt = DB.prepare(template.join('?'))));
-    return stmt;
+  let stmt = wm.get(template);
+  if (!stmt) wm.set(template, (stmt = DB.prepare(template.join('?'))));
+  return stmt;
 };
 
 /**
  * @param {TemplateStringsArray} template
  * @param {unknown[]} fields
+ * @returns {TemplateStringsArray}
  */
 const guard = (template, { length }) => {
   if (!(isArray(template) && isFrozen(template) && (template.length - 1) === length))
     throw new SyntaxError('Invalid template: ' + str(template));
+  return template;
 };
 
 const handler = {
@@ -55,7 +57,7 @@ const handler = {
  * @param {readonly T[]} list
  * @returns {import('./types/index.js').MappedList<T>}
  */
-const map = list => /** @type {import('./types/index.js').MappedList<T>} */ (new Proxy(list, handler));
+export const map = list => /** @type {import('./types/index.js').MappedList<T>} */ (new Proxy(list, handler));
 
 /** @type {WeakMap<DB, import('./types/index.js').D1Tags>} */
 const dbs = new WeakMap;
@@ -75,9 +77,8 @@ export default DB => {
      * @returns {(this: unknown[], template: TemplateStringsArray, ...fields: unknown[]) => Promise<import('./types/index.js').D1FirstCurried | import('./types/index.js').D1RawRows | import('./types/index.js').D1RawRowsWithNames>}
      */
     const action = name => function (template, ...fields) {
-      guard(template, fields);
       // @ts-ignore
-      return get(wm, template, DB).bind(...fields)[name](...this);
+      return get(wm, guard(template, fields), DB).bind(...fields)[name](...this);
     };
 
     /**
@@ -88,7 +89,7 @@ export default DB => {
       /**
        * @param {'first' | 'raw'} name
        */
-      function augmentedInner(name) {
+      name => {
         const fn = action(name);
         /**
          * Shared implementation; overloads live on `AugmentedFactory` / `AugmentedFirst` / `AugmentedRaw`.
@@ -105,12 +106,29 @@ export default DB => {
     );
 
     /**
+     * One prepared statement, one bound statement per row. Each interpolation
+     * is a column array; all columns must have the same length.
      * @param {TemplateStringsArray} template
-     * @param {...unknown} fields
+     * @param {...unknown[]} fields
      */
     const batch = (template, ...fields) => {
       guard(template, fields);
-      return DB.batch(fields.map(batched, get(wm, template, DB)));
+      let rows = 0;
+      for (let i = 0; i < fields.length; i++) {
+        const field = fields[i];
+        if (!isArray(field) || (i > 0 && field.length !== rows))
+          throw new SyntaxError('Invalid batch: ' + str(field));
+        if (i === 0) rows = field.length;
+      }
+      if (!rows) return Promise.resolve([]);
+      const stmt = get(wm, template, DB);
+      const statements = [];
+      for (let i = 0; i < rows; i++) {
+        const values = [];
+        for (let j = 0; j < fields.length; j++) values.push(fields[j][i]);
+        statements.push(stmt.bind(...values));
+      }
+      return DB.batch(statements);
     };
 
     /**
@@ -119,11 +137,7 @@ export default DB => {
      * @returns {ExecResult}
      */
     const exec = (template, ...fields) => {
-      guard(template, fields);
-      // this might be a good or bad idea ... escaped backticks
-      // might mislead though, so for now it's considered a bad idea
-      // return DB.exec(str.raw(template, ...fields));
-      let sql = template[0];
+      let sql = guard(template, fields)[0];
       for (let i = 0; i < fields.length; i++)
         sql += str(fields[i]) + template[i + 1];
       return DB.exec(sql);
@@ -138,31 +152,10 @@ export default DB => {
      * @param {unknown[]} fields
      * @returns {Result}
      */
-    const run = (template, ...fields) => {
-      guard(template, fields);
-      return get(wm, template, DB).bind(...fields).run();
-    };
+    const run = (template, ...fields) => get(wm, guard(template, fields), DB).bind(...fields).run();
 
-    db = { batch, escape, exec, first, map, raw, run };
+    db = { batch, exec, first, raw, run };
     dbs.set(DB, db);
   }
   return db;
 };
-
-/**
- * @this {PreparedStatement}
- * @param {unknown} _ one column array from `batch`’s `fields` (`fields.map` callback element)
- * @param {number} index row index (batch row)
- * @param {unknown[]} array all column arrays passed to `batch` (same as `fields`)
- * @returns {PreparedStatement}
- */
-function batched(_, index, array) {
-  const fields = [];
-  for (let field, i = 0; i < array.length; i++) {
-    field = array[i];
-    if (!isArray(field) || field.length <= index)
-      throw new SyntaxError('Invalid batch: ' + str(field));
-    fields.push(field[index]);
-  }
-  return this.bind(...fields);
-}

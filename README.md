@@ -32,7 +32,7 @@ Peer expectation: a D1 binding (`D1Database`) from your Worker / Pages environme
 
 ## Why use this?
 
-- **Tagged templates** — interpolations become bound parameters (`?`), not string concatenation, for `run`, `first`, `raw`, and `batch` (same idea as `sql`…`` in other stacks). **`map`** turns an array of row objects into column arrays for **`batch`**.
+- **Tagged templates** — interpolations become bound parameters (`?`), not string concatenation, for `run`, `first`, `raw`, and `batch` (same idea as `sql`…`` in other stacks). The named **`map`** helper turns an array of row objects into column arrays for **`batch`**.
 - **Prepared statement cache** — each distinct template string array is prepared **once** per `D1Database` instance (cached in a `WeakMap`, keyed by the frozen template object from the tag).
 - **Per-DB API object** — call `d1Tags(env.DB)` once; the returned helpers are reused for that same binding.
 - **TypeScript** — typings ship under `types/`; `package.json` `"types"` and `"exports"` point at them.
@@ -47,13 +47,13 @@ Call **`d1Tags(db)`** once with your D1 binding. You get an object with:
 | **`first`** | `prepare(…).bind(…).first()` | Default row object, or curried column name (see below). |
 | **`raw`** | `prepare(…).bind(…).raw(…)` | Tabular rows; optional curried `raw` options (see below). |
 | **`batch`** | `db.batch([ … ])` | One prepared statement; each `?` is a **column** of bind values across rows (see below). |
-| **`map`** | — | Turns `T[]` into per-property column arrays for use with **`batch`**. |
 | **`exec`** | `db.exec(string)` | Builds SQL by concatenating template parts and values — **not** parameterized. |
-| **`escape`** | — | SQLite string literal helper: wraps in `'…'` and doubles embedded `'`. Meant for **`exec`**, not for bound tags. |
+
+The named exports **`map(rows)`** and **`escape(value)`** are available via `import { map, escape } from 'd1-tags'`; they don't need a `D1Database`.
 
 ### `run`, `first`, `raw`
 
-Interpolations must match the number of `?` placeholders implied by the template (the library enforces this with a small guard).
+Interpolations must match the template holes (the library enforces this with a small guard).
 
 ```js
 const { run, first, raw } = d1Tags(env.DB);
@@ -79,7 +79,7 @@ const withNames = await raw({ columnNames: true })`
 
 You pass **one** SQL shape (with `?` placeholders) and **one interpolation per placeholder**. The twist is that batching is **column-oriented**: each interpolation is an **array of values for that column**, with one element per row. At row index `i`, the bound tuple is the `i`th element from each column array (same idea as zipping columns into rows).
 
-The arity guard still requires `placeholders === interpolations` (frozen template, same as `run` / `first`). Every column array must have the **same length**; otherwise you get `SyntaxError: Invalid batch`.
+The guard still requires template holes === interpolations (frozen template, same as `run` / `first`). Every column array must have the **same length**; otherwise you get `SyntaxError: Invalid batch`. Empty columns produce no statements.
 
 Example: three rows and three columns — three `?` placeholders and three column arrays (ids, companies, names):
 
@@ -99,7 +99,9 @@ That produces three bound statements (one per row), each `prepare(…).bind(…)
 When your data is an **array of row objects**, use **`map(rows)`** to get column arrays without hand-writing `[row0.a, row1.a, …]` for every field. The helper returns a `Proxy`: property access runs `rows.map((row) => row[prop])`, so each key becomes one array you can pass as a single `${…}` column to **`batch`**.
 
 ```js
-const { batch, map } = d1Tags(env.DB);
+import d1Tags, { map } from 'd1-tags';
+
+const { batch } = d1Tags(env.DB);
 
 const customers = map([
   { id: 1, name: 'Alice', company: 'A' },
@@ -120,7 +122,9 @@ In TypeScript, `MappedList<T>` (exported from `d1-tags/types`) describes that co
 `exec` builds a string and calls `db.exec`. Values are interpolated with `String(value)` — **use only for trusted SQL fragments**, or combine with **`escape()`** for manual SQL string literals:
 
 ```js
-const { exec, escape } = d1Tags(env.DB);
+import d1Tags, { escape } from 'd1-tags';
+
+const { exec } = d1Tags(env.DB);
 
 await exec`SELECT * FROM Customers WHERE CompanyName = ${escape(name)}`;
 ```
@@ -132,19 +136,19 @@ For untrusted data, prefer **`run` / `first` / `raw`** (bound parameters) instea
 - **`WeakMap<D1Database, api>`** — one API object per binding.
 - **`WeakMap<TemplateStringsArray, D1PreparedStatement>`** — one prepared statement per unique tag template (same reference as long as you reuse the same literal site in source).
 
-Templates from tags are frozen arrays; the guard checks frozen + arity so placeholders and interpolations stay aligned.
+Templates from tags are frozen arrays; the guard checks frozen + hole count so template holes and interpolations stay aligned.
 
 ## TypeScript
 
 ```ts
-import d1Tags from 'd1-tags';
+import d1Tags, { map } from 'd1-tags';
 import type { D1Tags, MappedList } from 'd1-tags/types';
 
 const api: D1Tags = d1Tags(env.DB);
 
 type Row = { id: number; company: string };
 declare const rows: readonly Row[];
-const columns: MappedList<Row> = api.map(rows);
+const columns: MappedList<Row> = map(rows);
 ```
 
 Types live in `types/index.d.ts` (see also `package.json` `"exports"`).

@@ -11,6 +11,10 @@ export function createFakeD1() {
   const batchRuns = [];
   /** @type {{ sql: string, bindArgs: unknown[] }[]} */
   const runs = [];
+  /** @type {{ sql: string, bindArgs: unknown[], extra: unknown[] }[]} */
+  const firsts = [];
+  /** @type {{ sql: string, bindArgs: unknown[], extra: unknown[] }[]} */
+  const raws = [];
 
   /**
    * @param {string} sql
@@ -25,13 +29,19 @@ export function createFakeD1() {
           _sql: sql,
           _bindArgs: args,
           /**
-           * @param {...unknown} _extra forwarded from curried `first` / `raw` (`...this`)
+           * @param {...unknown} extra forwarded from curried `first` / `raw` (`...this`)
            */
-          first: (..._extra) => Promise.resolve(/** @type {Record<string, unknown> | null} */ (null)),
+          first: (...extra) => {
+            firsts.push({ sql, bindArgs: args, extra });
+            return Promise.resolve(/** @type {Record<string, unknown> | null} */ (null));
+          },
           /**
-           * @param {...unknown} _extra
+           * @param {...unknown} extra
            */
-          raw: (..._extra) => Promise.resolve(/** @type {unknown[][]} */ ([])),
+          raw: (...extra) => {
+            raws.push({ sql, bindArgs: args, extra });
+            return Promise.resolve(/** @type {unknown[][]} */ ([]));
+          },
           run: () => {
             runs.push({ sql, bindArgs: args });
             return Promise.resolve({
@@ -81,16 +91,10 @@ export function createFakeD1() {
         })),
       );
     },
-    withSession: () => ({
-      prepare: (sql) => db.prepare(sql),
-      batch: (stmts) => db.batch(stmts),
-      getBookmark: () => null,
-    }),
-    dump: () => Promise.resolve(new ArrayBuffer(0)),
   };
 
   return {
     db,
-    calls: { prepareSql, execSql, batchRuns, runs },
+    calls: { prepareSql, execSql, batchRuns, runs, firsts, raws },
   };
 }
